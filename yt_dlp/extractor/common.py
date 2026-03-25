@@ -3630,17 +3630,17 @@ class InfoExtractor:
 
             this_video_id = video_id or video_data['mediaid']
 
-            formats = self._parse_jwplayer_formats(
+            formats, subtitles = self._parse_jwplayer_formats_and_subtitles(
                 video_data['sources'], video_id=this_video_id, m3u8_id=m3u8_id,
                 mpd_id=mpd_id, rtmp_params=rtmp_params, base_url=base_url)
 
-            subtitles = {}
+            track_subtitles = {}
             for track in traverse_obj(video_data, (
                     'tracks', lambda _, v: v['kind'].lower() in ('captions', 'subtitles'))):
                 track_url = urljoin(base_url, track.get('file'))
                 if not track_url:
                     continue
-                subtitles.setdefault(track.get('label') or 'en', []).append({
+                track_subtitles.setdefault(track.get('label') or 'en', []).append({
                     'url': self._proto_relative_url(track_url),
                 })
 
@@ -3651,7 +3651,7 @@ class InfoExtractor:
                 'thumbnail': urljoin(base_url, self._proto_relative_url(video_data.get('image'))),
                 'timestamp': int_or_none(video_data.get('pubdate')),
                 'duration': float_or_none(jwplayer_data.get('duration') or video_data.get('duration')),
-                'subtitles': subtitles,
+                'subtitles': self._merge_subtitles(subtitles, track_subtitles),
                 'alt_title': clean_html(video_data.get('subtitle')),  # attributes used e.g. by Tele5 ...
                 'genre': clean_html(video_data.get('genre')),
                 'channel': clean_html(dict_get(video_data, ('category', 'channel'))),
@@ -3676,8 +3676,18 @@ class InfoExtractor:
 
     def _parse_jwplayer_formats(self, jwplayer_sources_data, video_id=None,
                                 m3u8_id=None, mpd_id=None, rtmp_params=None, base_url=None):
+        fmts, subs = self._parse_jwplayer_formats_and_subtitles(
+            jwplayer_sources_data, video_id=video_id, m3u8_id=m3u8_id,
+            mpd_id=mpd_id, rtmp_params=rtmp_params, base_url=base_url)
+        if subs:
+            self._report_ignoring_subs('JWPlayer')
+        return fmts
+
+    def _parse_jwplayer_formats_and_subtitles(self, jwplayer_sources_data, video_id=None,
+                                              m3u8_id=None, mpd_id=None, rtmp_params=None, base_url=None):
         urls = set()
         formats = []
+        subtitles = {}
         for source in jwplayer_sources_data:
             if not isinstance(source, dict):
                 continue
@@ -3689,15 +3699,21 @@ class InfoExtractor:
             source_type = source.get('type') or ''
             ext = determine_ext(source_url, default_ext=mimetype2ext(source_type))
             if source_type == 'hls' or ext == 'm3u8' or 'format=m3u8-aapl' in source_url:
-                formats.extend(self._extract_m3u8_formats(
+                fmts, subs = self._extract_m3u8_formats_and_subtitles(
                     source_url, video_id, 'mp4', entry_protocol='m3u8_native',
-                    m3u8_id=m3u8_id, fatal=False))
+                    m3u8_id=m3u8_id, fatal=False)
+                formats.extend(fmts)
+                self._merge_subtitles(subs, target=subtitles)
             elif source_type == 'dash' or ext == 'mpd' or 'format=mpd-time-csf' in source_url:
-                formats.extend(self._extract_mpd_formats(
-                    source_url, video_id, mpd_id=mpd_id, fatal=False))
+                fmts, subs = self._extract_mpd_formats_and_subtitles(
+                    source_url, video_id, mpd_id=mpd_id, fatal=False)
+                formats.extend(fmts)
+                self._merge_subtitles(subs, target=subtitles)
             elif ext == 'smil':
-                formats.extend(self._extract_smil_formats(
-                    source_url, video_id, fatal=False))
+                fmts, subs = self._extract_smil_formats_and_subtitles(
+                    source_url, video_id, fatal=False)
+                formats.extend(fmts)
+                self._merge_subtitles(subs, target=subtitles)
             # https://github.com/jwplayer/jwplayer/blob/master/src/js/providers/default.js#L67
             elif source_type.startswith('audio') or ext in (
                     'oga', 'aac', 'mp3', 'mpeg', 'vorbis'):
@@ -3737,7 +3753,7 @@ class InfoExtractor:
                     if rtmp_params:
                         a_format.update(rtmp_params)
                 formats.append(a_format)
-        return formats
+        return formats, subtitles
 
     def _live_title(self, name):
         self._downloader.deprecation_warning('yt_dlp.InfoExtractor._live_title is deprecated and does not work as expected')
